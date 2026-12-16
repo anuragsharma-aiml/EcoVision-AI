@@ -2,7 +2,7 @@
 from flask import Flask, render_template, request
 from PIL import Image
 from werkzeug.utils import secure_filename
-from tensorflow.keras.models import load_model
+from ai_edge_litert.interpreter import Interpreter
 import numpy as np
 import os
 import uuid
@@ -12,14 +12,18 @@ from io import BytesIO
 app = Flask(__name__)
 
 UPLOAD_FOLDER = "static/uploads"
-MODEL_PATH = "models/waste_classifier.keras"
+MODEL_PATH = "models/waste_classifier_int8.tflite"
 CLASS_PATH = "models/class_names.txt"
 
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 app.config["UPLOAD_FOLDER"] = UPLOAD_FOLDER
 
-# Load trained AI model
-model = load_model(MODEL_PATH)
+# Load TensorFlow Lite model
+interpreter = Interpreter(model_path=MODEL_PATH)
+interpreter.allocate_tensors()
+
+input_details = interpreter.get_input_details()
+output_details = interpreter.get_output_details()
 
 with open(CLASS_PATH, "r", encoding="utf-8") as f:
     class_names = [line.strip() for line in f.readlines()]
@@ -295,12 +299,47 @@ def predict():
     with open(file_path, "wb") as f:
         f.write(uploaded_bytes)
 
-    # Prepare image for model
-    image_array = np.array(img, dtype=np.float32)
+        # Prepare image for TFLite model
+    image_array = np.asarray(img, dtype=np.float32)
     image_array = np.expand_dims(image_array, axis=0)
 
-    # Preprocessing is already included inside the trained model.
-    predictions = model.predict(image_array, verbose=0)
+    # Convert input to quantized uint8
+    input_scale, input_zero_point = input_details[0]["quantization"]
+
+    if input_scale > 0:
+        image_array = np.round(
+            image_array / input_scale + input_zero_point
+        )
+
+    input_dtype = input_details[0]["dtype"]
+
+    if np.issubdtype(input_dtype, np.integer):
+        limits = np.iinfo(input_dtype)
+        image_array = np.clip(
+            image_array, limits.min, limits.max
+        ).astype(input_dtype)
+    else:
+        image_array = image_array.astype(input_dtype)
+
+    interpreter.set_tensor(
+        input_details[0]["index"], image_array
+    )
+    interpreter.invoke()
+
+    raw_predictions = interpreter.get_tensor(
+        output_details[0]["index"]
+    )
+
+    # Dequantize output scores
+    output_scale, output_zero_point = output_details[0]["quantization"]
+
+    if output_scale > 0:
+        predictions = (
+            raw_predictions.astype(np.float32) - output_zero_point
+        ) * output_scale
+    else:
+        predictions = raw_predictions.astype(np.float32)
+    
 
     # Print all class confidence scores in terminal
     for name, score in zip(class_names, predictions[0]):
