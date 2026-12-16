@@ -7,11 +7,9 @@ import numpy as np
 import os
 import uuid
 from html import escape
-from rembg import remove, new_session
 from io import BytesIO
 
 app = Flask(__name__)
-rembg_session = new_session("u2net")
 
 UPLOAD_FOLDER = "static/uploads"
 MODEL_PATH = "models/waste_classifier.keras"
@@ -274,32 +272,6 @@ def predict():
         original_img = Image.open(BytesIO(uploaded_bytes))
         original_img.verify()
 
-        # Remove background
-        no_bg_bytes = remove(
-            uploaded_bytes,
-            session=rembg_session
-        )
-
-        foreground = Image.open(
-            BytesIO(no_bg_bytes)
-        ).convert("RGBA")
-
-        # Detect the main foreground object
-        bbox = foreground.getchannel("A").getbbox()
-
-        if bbox:
-            foreground = foreground.crop(bbox)
-
-        # Place object on a white square background
-        width, height = foreground.size
-        side = max(width, height)
-
-        canvas = Image.new("RGBA", (side, side), (255, 255, 255, 255))
-
-        x = (side - width) // 2
-        y = (side - height) // 2
-
-        canvas.alpha_composite(foreground, (x, y))
 
         img = Image.open(BytesIO(uploaded_bytes)).convert("RGB").resize((224, 224))
 
